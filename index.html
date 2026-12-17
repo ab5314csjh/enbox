@@ -187,9 +187,10 @@ textarea{width:100%;min-height:220px;font:16px/1.5 ui-monospace,Menlo,monospace;
 </style>
 <div class="wrap">
   <div class="rules">
-    <div><strong>答對就出拳</strong>打中對手扣血，雙方都從 100 血開始，先歸零的人輸。</div>
-    <div><strong>連擊越打越痛</strong>攻擊力 10 → 15 → 20 → 25，最高 30；答錯連擊歸零。</div>
-    <div><strong>單人模式</strong>答錯的話，熊熊會回敬你一拳（10 點）。</div>
+    <div><strong>答對就出拳</strong>打中對手扣血，先把對手血量打到 0 的人獲勝。</div>
+    <div><strong>單人：打倒 1000 血的熊熊</strong>你有 100 血，熊熊有 1000 血。每答對一題打 10 點；累積答對 5 題，第 5 題變成 50 點的超級重拳，之後重新累積。</div>
+    <div><strong>小心反擊</strong>單人模式答錯，熊熊會回敬你一拳（10 點）。</div>
+    <div><strong>雙人：連擊會被打斷</strong>連續答對攻擊力 10 → 15 → 20 → 25，最高 30。只要對手答對一題，或自己答錯、超時，你的連擊就歸零、攻擊力回到 10。</div>
     <div><strong>連線對戰</strong>每題限時 15 秒。玩家 1 建立房間，把房號告訴玩家 2，對方在自己的裝置打開這個網址輸入房號，雙方都不用登入。兩人看同一題同時搶答，先答對的人出拳；答錯的人這題不能再答。題目用玩家 1 的單字庫。</div>
   </div>
   <details>
@@ -290,6 +291,7 @@ let words=parse(store.get('bw-words')||DEF);if(words.length<4)words=parse(DEF);
 $('wl').value=words.map(w=>w.en+'='+w.zh).join('\n');$('cnt').textContent=words.length;
 
 let mode=store.get('bw-mode')==='online'?'online':'solo';
+const CPU_HP=1000,CHARGE=5,BIG=50;
 const atk=n=>Math.min(10+5*(Math.max(n,1)-1),30);
 const short=['橘子貓','熊熊'];
 let ac;function thud(big){try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();const t=ac.currentTime,o=ac.createOscillator(),g=ac.createGain();o.type='triangle';o.frequency.setValueAtTime(big?180:140,t);o.frequency.exponentialRampToValueAtTime(40,t+.18);g.gain.setValueAtTime(.6,t);g.gain.exponentialRampToValueAtTime(.001,t+.22);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.25)}catch(e){}}
@@ -305,7 +307,7 @@ const me=()=>net.role==='guest'?1:0;
 /* ---------- engine (solo, or host in online) ---------- */
 let S=null,curC=-1,busy=false,recent=[],starting=false,qTimer=0;const QT=15000;
 function newGame(){
-  S={gid:(Math.random()*1e9)|0,st:'play',seq:0,hp:[100,100],cb:[0,0],lk:[false,false],hit:{n:0},miss:{n:0},res:null,ok:[0,0],all:0,best:0,rev:[[],[]],win:-1,q:null};
+  S={gid:(Math.random()*1e9)|0,st:'play',seq:0,hp:[100,mode==='solo'?CPU_HP:100],max:[100,mode==='solo'?CPU_HP:100],cb:[0,0],big:0,lk:[false,false],hit:{n:0},miss:{n:0},res:null,ok:[0,0],all:0,best:0,rev:[[],[]],win:-1,q:null};
   recent=[];starting=false;nextQ();
 }
 function nextQ(){
@@ -327,12 +329,15 @@ function engineAnswer(p,i){
   if(!S||S.st!=='play'||busy||S.lk[p]||!(i>=0&&i<4))return;
   const seq=S.seq;
   if(i===curC){
-    busy=true;S.all++;S.cb[p]++;S.ok[p]++;S.best=Math.max(S.best,S.cb[p]);
-    const dmg=atk(S.cb[p]);S.hp[1-p]=Math.max(0,S.hp[1-p]-dmg);
-    S.hit={n:S.hit.n+1,a:p,d:1-p,dmg,cb:S.cb[p]};S.res={s:seq,c:curC,by:p};
+    busy=true;S.all++;S.cb[p]++;S.ok[p]++;
+    let dmg,big=false;
+    if(mode==='solo'){if(S.cb[0]>=CHARGE){dmg=BIG;big=true;S.cb[0]=0;S.big++}else dmg=10}
+    else{S.best=Math.max(S.best,S.cb[p]);dmg=atk(S.cb[p]);S.cb[1-p]=0}
+    S.hp[1-p]=Math.max(0,S.hp[1-p]-dmg);
+    S.hit={n:S.hit.n+1,a:p,d:1-p,dmg,cb:mode==='solo'?0:S.cb[p],big};S.res={s:seq,c:curC,by:p};
     commit();after(1100);return;
   }
-  S.cb[p]=0;addRev(p);
+  if(mode!=='solo')S.cb[p]=0;addRev(p);
   if(mode==='solo'){
     busy=true;S.all++;S.lk[0]=true;S.hp[0]=Math.max(0,S.hp[0]-10);
     S.hit={n:S.hit.n+1,a:1,d:0,dmg:10,cb:0};S.res={s:seq,c:curC,by:-1};
@@ -355,17 +360,17 @@ function names(){
   return['橘子貓（玩家 1）','熊熊（玩家 2）'];
 }
 function hud(T){
-  const hp=T&&T.hp||[100,100],cb=T&&T.cb||[0,0],n=names();
+  const hp=T&&T.hp||[100,mode==='solo'?CPU_HP:100],mx=T&&Array.isArray(T.max)?T.max:[100,mode==='solo'?CPU_HP:100],cb=T&&T.cb||[0,0],n=names();
   $('n1').textContent=n[0];$('n2').textContent=n[1];
-  [0,1].forEach(i=>{const v=hp[i],b=$('h'+(i+1));b.style.width=v+'%';b.style.background=v>50?'var(--good)':v>25?'#f4a41b':'var(--bad)';$('h'+(i+1)+'t').textContent=v;
-    $('s'+(i+1)).textContent=(mode==='solo'&&i===1)?'答錯就反擊・10':`連擊 ${cb[i]}・下一拳 ${atk(cb[i]+1)}`});
+  [0,1].forEach(i=>{const v=hp[i],pc=Math.max(0,Math.min(100,v/(mx[i]||100)*100)),b=$('h'+(i+1));b.style.width=pc+'%';b.style.background=pc>50?'var(--good)':pc>25?'#f4a41b':'var(--bad)';$('h'+(i+1)+'t').textContent=v;
+    $('s'+(i+1)).textContent=(mode==='solo'&&i===1)?'答錯就反擊・10':mode==='solo'?`重拳蓄力 ${cb[0]}/${CHARGE}・下一拳 ${cb[0]+1>=CHARGE?BIG:10}`:`連擊 ${cb[i]}・下一拳 ${atk(cb[i]+1)}`});
   const ok=T&&T.ok||[0,0];
   $('sc').textContent=mode==='solo'?`答對 ${ok[0]} / ${T&&T.all||0}`:`橘子貓答對 ${ok[0]}・熊熊答對 ${ok[1]}`;
-  $('best').textContent=`最高連擊 ${T&&T.best||0}`;
+  $('best').textContent=mode==='solo'?`超級重拳 ${T&&T.big||0} 次`:`最高連擊 ${T&&T.best||0}`;
   $('f1').classList.toggle('f-me',mode==='online'&&net.role==='host');
   $('f2').classList.toggle('f-me',mode==='online'&&net.role==='guest');
   const tg=$('turnTag');tg.style.background=me()?'var(--blue)':'var(--red)';
-  if(mode==='solo')tg.textContent=cb[0]>=2?`連擊 ${cb[0]}！繼續加油`:'答對就出拳！';
+  if(mode==='solo')tg.textContent=cb[0]===CHARGE-1?'下一題答對就是超級重拳！':'答對就出拳！';
   else if(!net.role)tg.textContent='先建立或加入房間';
   else if(!net.oppHere)tg.textContent=net.role==='host'?'等待玩家 2 加入…':'等待玩家 1…';
   else if(!T||T.st!=='play')tg.textContent=T&&T.st==='over'?'比賽結束':'準備開始…';
@@ -426,9 +431,10 @@ function playHit(h,T){
   const a=h.a?1:0,d=1-a,fa=$(a?'f2':'f1'),fd=$(d?'f2':'f1'),dmg=+h.dmg||0;
   fa.classList.remove('punch');void fa.offsetWidth;fa.classList.add('punch');
   setTimeout(()=>{thud(dmg>=20);fd.classList.remove('hit');void fd.offsetWidth;fd.classList.add('hit');
-    pop(d,'-'+dmg,dmg>=20?'big':'');if(T.hp[d]===0)fd.classList.add('ko')},160);
+    pop(d,'-'+dmg,dmg>=20||h.big?'big':'');if(T.hp[d]===0)fd.classList.add('ko')},160);
   setTimeout(()=>{fa.classList.remove('punch');fd.classList.remove('hit')},620);
-  if(h.cb>=2){const c=$('combo');c.textContent=(mode==='online'?short[a]+' ':'')+h.cb+' 連擊！'+(dmg>=30?' 最強一拳':'');c.classList.remove('show');void c.offsetWidth;c.classList.add('show')}
+  if(h.big){const c=$('combo');c.textContent='超級重拳！';c.classList.remove('show');void c.offsetWidth;c.classList.add('show')}
+  else if(h.cb>=2){const c=$('combo');c.textContent=(mode==='online'?short[a]+' ':'')+h.cb+' 連擊！'+(dmg>=30?' 最強一拳':'');c.classList.remove('show');void c.offsetWidth;c.classList.add('show')}
 }
 
 /* ---------- input ---------- */
